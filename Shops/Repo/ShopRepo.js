@@ -1,0 +1,494 @@
+const ShopModel = require('../Model/ShopModel');
+const ServiceModel = require('../Model/ServiceModel');
+const WasherModel = require('../Model/WasherModel');
+const cloudinary = require('cloudinary').v2;
+const mongoose = require('mongoose')
+const BookingModel = require('../../Booking/Models/BookingModel')
+
+const UserModel = require('../../Auth/Model/UserModel')
+
+const ShopperModel = require('../../Auth/Model/ShoperModel');
+const BankDetailsModel = require('../Model/BankDetails');
+const WorkingHours = require('../Model/WorkingHours'); // Import model
+
+module.exports.addShop = async (data) => {
+    try {
+        // 1. Create the shop
+        const newShop = await ShopModel.create(data);
+        
+        // 2. Create default working hours for this shop
+        await WorkingHours.create({
+            shop: newShop._id
+            // days will be auto-populated by pre-save middleware
+        });
+        
+        console.log(`✅ Shop "${newShop.shopName}" created with default working hours`);
+        
+        return newShop;
+    } catch (error) {
+        console.log("Error creating shop:", error);
+        throw error;
+    }
+};
+
+module.exports.viewAllShops = async () => {
+    try {
+        // Return only shops where isActive is true
+        return await ShopModel.find({ isActive: true });
+    } catch (error) {
+        console.log(error);
+        throw error; // Better to throw error for handling upstream
+    }
+}
+
+module.exports.addServices = async (data) => {
+    return await ServiceModel.create(data); 
+}
+module.exports.viewAllServices = async () => {
+    return await ServiceModel.find(); 
+}
+module.exports.addWashers = async (data) => {
+    try {
+        console.log("DATA OF BARBER",data)
+        return await WasherModel.create(data);
+    } catch (error) {
+        console.log(error);   
+    }
+}
+module.exports.viewAllWashers = async (params = {}) => {
+    try {
+        const {
+            page = 1,
+            limit = 10,
+            skip = 0,
+            search = '',
+            location = '',
+            specialty = '',
+            sortBy = 'createdAt',
+            sortOrder = -1
+        } = params;
+
+        // Build search query
+        const query = {};
+        
+        if (search) {
+            query.$or = [
+                { name: { $regex: search, $options: 'i' } },
+                { email: { $regex: search, $options: 'i' } },
+                { 'contact.phone': { $regex: search, $options: 'i' } }
+            ];
+        }
+        
+        if (location) {
+            query.location = { $regex: location, $options: 'i' };
+        }
+        
+        if (specialty) {
+            query.specialties = { $in: [specialty] };
+        }
+
+        // Build sort object
+        const sort = {};
+        sort[sortBy] = sortOrder;
+
+        // Get total count for pagination
+        const totalWashers = await WasherModel.countDocuments(query);
+        const totalPages = Math.ceil(totalWashers / limit);
+
+        // Get paginated results
+        const washers = await WasherModel.find(query)
+            .sort(sort)
+            .skip(skip)
+            .limit(limit)
+            .select('-password') // Exclude sensitive data if needed
+            .lean(); // Convert to plain JavaScript objects
+
+        return {
+            washers,
+            totalWashers,
+            totalPages,
+            currentPage: page
+        };
+    } catch (error) {
+        console.error("Error in viewAllWashers service:", error);
+        throw error;
+    }
+}
+module.exports.getAShop = async(shopOwnerId)=>{
+    return await ShopModel.find({_id:shopOwnerId})
+}
+module.exports.getMyService = async(id)=>{
+    return await ServiceModel.find({shoperId:id})
+}
+module.exports.getMyWashers = async(id)=>{
+    console.log("Fetching washers for shop ID:", id);
+    return await WasherModel.find({shoperId:id})
+}
+
+
+module.exports.getAllBookingsOfShop = async (
+  shopOwnerId,
+  page = 1,
+  limit = 50
+) => {
+  try {
+    // 1️⃣ Find shops of owner
+    const shops = await ShopModel.find(
+      { ShopOwnerId: shopOwnerId },
+      { _id: 1 }
+    ).lean();
+
+    if (!shops.length) {
+      return { bookings: [], total: 0 };
+    }
+
+    const shopIds = shops.map(shop => shop._id);
+
+    const skip = (page - 1) * limit;
+
+    // 2️⃣ Fetch bookings for the logged-in owner's shop(s)
+    const [bookings, total] = await Promise.all([
+      BookingModel.find({
+        shopId: { $in: shopIds },
+      })
+        .populate("userId", "firstName lastName mobileNo email")
+        .populate("washerId", "WasherName")
+        .populate("shopId", "ShopName")
+        .sort({ bookingTimestamp: -1, "timeSlot.startingTime": -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+
+      BookingModel.countDocuments({
+        shopId: { $in: shopIds },
+      })
+    ]);
+
+    return { bookings, total };
+
+  } catch (error) {
+    console.error("Error in getAllBookingsOfShop:", error);
+    return { bookings: [], total: 0 };
+  }
+};
+
+
+
+module.exports.getShopUser = async (shopId) => {
+    return await ShopperModel.findById({ _id: shopId });
+}
+module.exports.getMyshop = async (shopOwnerId) => {
+    console.log("Fetching shop for owner ID:", shopOwnerId);
+    return await ShopModel.findOne({ ShopOwnerId: shopOwnerId });
+}
+module.exports.getShopService = async (shopId) => {
+    console.log("Fetching services for shop ID:", shopId);
+    return await ServiceModel.find({ shopId: shopId });
+}
+module.exports.getShopWashers = async (shopId) => {
+    console.log("Fetching washers for shop ID:", shopId);
+    return await WasherModel.find({ shopId: shopId });
+}
+
+module.exports.editWasherProfile = async (washerId,data) => {
+    try {
+        return await WasherModel.findByIdAndUpdate(washerId, data, {$set: data}, {new: true});
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.deleteWasherFunction = async (washerId) => {
+  if (!mongoose.Types.ObjectId.isValid(washerId)) {
+    const err = new Error('Invalid washer id')
+    err.status = 400
+    throw err
+  }
+
+  try {
+    return await WasherModel.findByIdAndDelete(washerId)
+  } catch (error) {
+    console.error('deleteWasherFunction error:', error)
+    throw error
+  }
+}
+module.exports.makePremiumFunction = async (shopId,data) => {
+    try {
+        const premiumStartDate = new Date()
+        const premiumEndDate = new Date(premiumStartDate)
+        premiumStartDate.setDate(premiumStartDate.getDate() + 30)
+        const premium = await ShopModel.findByIdAndUpdate(shopId,{
+            IsPremium:true,
+            PremiumStartDate:premiumStartDate,
+            PremiumEndDate:premiumEndDate
+        });
+        return premium;
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.getAllPremiumShopsFunction = async () => {
+    try {
+        return await ShopModel.find({IsPremium:true})
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.saveBankDetailsFunction = async (data) => {
+    try {
+        console.log("data in repo",data)
+        return await BankDetailsModel.create(data)
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.viewbankDetailsFunction = async (shoperId) => {
+    try {
+        console.log("shoperId in  repo",shoperId)
+        const bank = await BankDetailsModel.findOne({ ShoperId: shoperId });
+        const allBankdetails = await BankDetailsModel.find({})
+        console.log("all bank details",allBankdetails)
+        return bank
+    } catch (error) {
+       console.error(error) 
+    }
+}
+
+module.exports.deleteBankdetailsFunction = async (shoperId) => {
+    try {
+        const result = await BankDetailsModel.deleteOne({ ShoperId: shoperId });
+        
+        if (result.deletedCount > 0) {
+            console.log('✅ Bank details deleted successfully');
+        } else {
+            console.log('⚠️ No bank details found for this ShoperId');
+        }
+    } catch (error) {
+        console.error('❌ Error deleting bank details:', error);
+    }
+};
+
+
+module.exports.updateBankDetailsFunction = async (shoperId,data) => {
+    try {
+        const Bank = await BankDetailsModel.findOneAndUpdate({ShoperId: shoperId}, data,{new:true})
+        return Bank
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.editServiceFunction = async (serviceId,data) => {
+    try {
+        const editedService = await  ServiceModel.findByIdAndUpdate(serviceId, {$set: data},{new:true})
+        console.log(editedService,"edtited service")
+        return editedService
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.deleteServiceFunction = async (serviceId) => {
+    try {
+        console.log("service Id:",serviceId)
+       const service = await ServiceModel.findByIdAndDelete(serviceId)
+       if (service) {
+        console.log("Deleted service:", service)
+        return service
+    } else {
+        console.log("No service found with ID:", serviceId)
+        return null
+    }
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.findNearbyShopsFunction = async (lng, lat, radius) => {
+    try {
+        const shops = await ShopModel.aggregate([
+            {
+                $geoNear: {
+                    near: {
+                        type: "Point",
+                        coordinates: [parseFloat(lng), parseFloat(lat)]
+                    },
+                    distanceField: "distance",
+                    spherical: true,
+                    maxDistance: radius,
+                    query: { isActive: true } // ✅ Filter during geo search
+                }
+            },
+            { $limit: 50 }
+        ]);
+        return shops;
+    } catch (error) {
+        console.error("Error in findNearbyShopsFunction:", error);
+        throw error;
+    }
+}
+
+module.exports.deleteShopFuntion = async (shopId) => {
+    try {
+        const shop = await ShopModel.findByIdAndDelete(shopId)
+        return  shop
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.saveProfileUrlToDB = async (shopId, newUrl) => {
+  try {
+    // 1️⃣ Find the shop document
+    const shop = await ShopModel.findById(shopId);
+    if (!shop) throw new Error("Shop not found");
+
+    // 2️⃣ If existing image, delete from Cloudinary
+    if (shop.ProfileImage) {
+      // extract public_id from Cloudinary URL
+      const publicId = shop.ProfileImage.split('/').slice(-2).join('/').split('.')[0];
+      await cloudinary.uploader.destroy(publicId, { resource_type: 'image' });
+    }
+
+    // 3️⃣ Update ProfileImage field with new URL
+    shop.ProfileImage = newUrl;
+    await shop.save();
+
+    // 4️⃣ Return the updated shop document
+    return shop;
+
+  } catch (error) {
+    console.error("Error saving profile URL to DB:", error);
+    throw new Error(error.message);
+  }
+};
+
+module.exports.deleteMediaFile = async (id) => {
+  try {
+    const result = await ShopModel.updateOne(
+      { "media._id": new mongoose.Types.ObjectId(id) },
+      { $pull: { media: { _id: new mongoose.Types.ObjectId(id) } } }
+    );
+
+    console.log("Delete result:", result);
+    return result;
+  } catch (error) {
+    console.error("Error in deleting media file:", error);
+  }
+};
+
+exports.updateMediaDetailsFunction = async (mediaId, title, description) => {
+  try {
+    const result = await ShopModel.updateOne(
+      { "media._id": new mongoose.Types.ObjectId(mediaId) },
+      {
+        $set: {
+          "media.$.title": title,
+          "media.$.description": description,
+        },
+      }
+    );
+    return result;
+  } catch (error) {
+    console.error("Error in repository (updateMediaDetails):", error);
+    throw error;
+  }
+};
+
+module.exports.getUniqueService = async () => {
+    try {
+        const uniqueServices = await ServiceModel.distinct("ServiceName");
+        return uniqueServices
+    } catch (error) {
+        console.log(error)
+    }
+}
+  
+module.exports.filterShopsByServiceFunction = async (shopIds, serviceName) => {
+  try {
+    // 1️⃣ Find matching services
+    const services = await ServiceModel.find({
+      ServiceName: { $regex: `^${serviceName}$`, $options: "i" },
+      shopId: { $in: shopIds } // shopId is STRING in your schema
+    }).select("shopId");
+
+    // 2️⃣ Extract unique shopIds
+    const matchedShopIds = [...new Set(services.map(s => s.shopId))];
+
+    if (matchedShopIds.length === 0) return [];
+
+    // 3️⃣ Fetch shops
+    const shops = await ShopModel.find({
+      _id: { $in: matchedShopIds }
+    });
+    console.log("FILTER SHOPS:",shops)
+    return shops;
+  } catch (error) {
+    console.error("filterShopsByServiceFunction error:", error);
+    throw error;
+  }
+};
+
+module.exports.modifyShop = async (shopId,data) => {
+    try {
+        console.log(data ,"shop data")
+        const shop = await ShopModel.findByIdAndUpdate(shopId,data)
+        return shop
+    } catch (error) {
+        console.log(error)
+    }
+}
+
+module.exports.fetchShop = async (shopId) => {
+    try {
+        const shop = await ShopModel.findById(shopId)
+        return shop
+    } catch (error) {
+        console.log(error)
+    }
+}
+
+module.exports.fetchServiceByShopId = async (shopId) => {
+    try {
+        const service = await ServiceModel.find({shopId : shopId })
+        return service
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+module.exports.fetchWashersByShopId = async (shopId) => {
+    try {
+        console.log("shopId",shopId)
+        const washers = await WasherModel.find({shopId : shopId })
+        console.log("washers",washers)
+        return washers
+    } catch (error) {
+        console.error(error)
+    }
+}
+
+
+module.exports.LocationAndNameOfOwner = async (shopOwnerId, shopId) => {
+  try {
+    console.log(shopId, shopOwnerId, "IDs");
+
+    const shopOwnerData = await ShopModel
+      .findOne({
+        _id: new mongoose.Types.ObjectId(shopId),
+        ShopOwnerId: new mongoose.Types.ObjectId(shopOwnerId)
+      })
+      .populate('ShopOwnerId', 'firstName lastName')
+      .select('ExactLocation ShopOwnerId');
+    console.log(shopOwnerData, "SHOP OWNER DATA IN REPO");
+    return shopOwnerData;
+  } catch (error) {
+    console.error("LocationAndNameOfOwner error:", error);
+    throw error;
+  }
+
+}
+

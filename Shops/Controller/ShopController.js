@@ -1,0 +1,1682 @@
+const asyncHandler = require("express-async-handler");
+const jwt = require('jsonwebtoken');
+const  SaveProfileToCloud  = require('../CloudStorageCurds/SaveProfileToCloude')
+const {modifyShop, fetchShop,fetchWasherseByShopId,fetchServiceByShopId,fetchWashersByShopId,LocationAndNameOfOwner} = require('../Repo/ShopRepo')
+const secretkey = process.env.secretKey;
+const ServiceModel = require('../Model/ServiceModel')
+const WasherModel = require('../Model/WasherModel')
+const mongoose = require('mongoose');
+
+
+const {
+    updateBankDetailsFunction,
+    saveBankDetailsFunction,
+    addShop,
+    viewAllShops,
+    addServices,
+    viewAllServices,
+    addWashers,
+    viewAllWashers,
+    getAShop,
+    getMyService,
+    getMyWashers,
+    getAllBookingsOfShop,
+    getShopUser,
+    getMyshop,
+    getShopService,
+    getShopWashers,
+    editWasherProfile,
+    deleteWasherFunction,
+    makePremiumFunction,
+    getAllPremiumShopsFunction,
+    viewbankDetailsFunction,
+    deleteBankdetailsFunction,
+    editServiceFunction,
+    deleteServiceFunction,
+    deleteShopFuntion,
+    findNearbyShopsFunction,
+    deleteMediaFile,
+    updateMediaDetailsFunction,
+    getUniqueService,
+    filterShopsByServiceFunction
+} = require('../Repo/ShopRepo');
+const Decoder = require("../../TokenDecoder/Decoder");
+const { json } = require("express");
+const { convertToGeocode,findNearestShops } = require('../UseCase/useCaseShop');
+const { TrunkContextImpl } = require("twilio/lib/rest/routes/v2/trunk");
+const ShopModel = require("../Model/ShopModel");
+const BookingModel = require("../../Booking/Models/BookingModel");
+const { error } = require("ajv/dist/vocabularies/applicator/dependencies");
+
+
+const updateShopActiveStatus = async (shopId) => {
+  if (!shopId) {
+    throw new Error("shopId is required");
+  }
+
+  const washerCount = await WasherModel.countDocuments({ shopId });
+  const isActive = washerCount > 0;
+
+  await ShopModel.findByIdAndUpdate(shopId, {
+    isActive
+  });
+
+  return isActive;
+};
+
+
+const AddShop = asyncHandler(async (req, res) => {
+    const data = req.body;
+    console.log("Data received for adding shop:", data);
+
+    if (!data) {
+        return res.status(400).json({
+            success: false,
+            message: "No shop data provided"
+        });
+    }
+
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            message: "No token provided"
+        });
+    }
+
+    try {
+        const decoded = jwt.verify(token, secretkey);
+        req.userId = decoded.id;
+        data.ShopOwnerId = req.userId;
+
+        console.log("Data with owner ID:", data);
+
+        let geocode = await convertToGeocode(data);
+        console.log("geocode:", geocode);
+
+        // Define fallback coordinates for Kanayannur / central Ernakulam area
+        // Most reliable from Wikipedia, Geodatos, etc.: ~9.9667 N, 76.2667 E
+        const fallbackLng = 76.2667;  // Longitude
+        const fallbackLat = 9.9667;   // Latitude
+
+        // Always set the field – use real if valid, fallback otherwise
+        data.ExactLocationCoord = {
+            type: "Point",
+            coordinates: [
+                (geocode?.success && !isNaN(Number(geocode.longitude)) 
+                    ? Number(geocode.longitude) 
+                    : fallbackLng),
+                (geocode?.success && !isNaN(Number(geocode.latitude)) 
+                    ? Number(geocode.latitude) 
+                    : fallbackLat)
+            ]
+        };
+
+        // Optional: Log when fallback is used (helpful for debugging)
+        if (!geocode?.success || isNaN(Number(geocode.longitude)) || isNaN(Number(geocode.latitude))) {
+            console.warn(`Geocode failed or invalid → using fallback coords: [${fallbackLng}, ${fallbackLat}]`);
+        }
+
+        console.log("Final ExactLocationCoord:", data.ExactLocationCoord);
+
+        const shopAdded = await addShop(data);
+        console.log("Shop added:", shopAdded);
+
+        if (shopAdded) {
+            return res.status(201).json({  // 201 better for creation
+                success: true,
+                message: "Shop added successfully",
+                data: shopAdded,
+                geocode,
+                usedFallback: !geocode?.success
+            });
+        } else {
+            return res.status(500).json({
+                success: false,
+                message: "Failed to add shop"
+            });
+        }
+
+    } catch (error) {
+        console.error("Error in AddShop:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Server error",
+            error: error.message
+        });
+    }
+});
+
+
+const ViewAllShop = asyncHandler(async (req, res) => {
+    try {
+        const allShops = await viewAllShops();
+        if (!allShops || allShops.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "No shops found"
+            });
+        }
+        return res.status(200).json({
+            success: true,
+            message: "All shops retrieved successfully",
+            data: allShops
+        });
+    } catch (error) {
+        console.error("Error fetching shops:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const addService = asyncHandler(async (req, res) => {
+    const data = req.body;
+    console.log('duration',data)
+    if (!data) {
+        return res.status(400).json({
+            success: false,
+            message: "No service data provided"
+        });
+    }
+
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            message: "No token provided"
+        });
+    }
+
+    try {
+        const decoded = await Decoder(token);
+        data.shoperId = decoded.id;
+
+        const addedService = await addServices(data);
+        if (addedService) {
+            return res.status(201).json({
+                success: true,
+                message: "Service added successfully",
+                data: addedService
+            });
+        }
+        return res.status(500).json({
+            success: false,
+            message: "Failed to add service to database"
+        });
+    } catch (error) {
+        console.error("Error adding service:", error);
+        if (error.message.includes('decoded')) {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid or expired token"
+            });
+        }
+        return res.status(500).json({
+            success: false,
+            message: error.message || "Internal server error"
+        });
+    }
+});
+
+const ViewAllServices = asyncHandler(async (req, res) => {
+    try {
+        const allServices = await viewAllServices();
+        if (!allServices || allServices.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "No services found"
+            });
+        }
+        return res.status(200).json({
+            success: true,
+            message: "All services retrieved successfully",
+            data: allServices
+        });
+    } catch (error) {
+        console.error("Error fetching services:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const addWasher = asyncHandler(async (req, res) => {
+    const data = req.body;
+    const { shopId } = data
+    console.log(shopId,"SHOPID -------------------")
+    console.log("addWasher requesting data:",data)
+
+    if (!data) {
+        return res.status(400).json({
+            success: false,
+            message: "No washer data provided"
+        });
+    }
+
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            message: "No token provided"
+        });
+    }
+
+    try {
+        const decoded = jwt.verify(token, secretkey);
+        data.shoperId = decoded.id;
+        
+
+        const addedWasher = await addWashers(data);
+        console.log("ADDED BARBER:",addedWasher)
+        const isActive = await updateShopActiveStatus(shopId)
+        console.log("isActive",isActive)
+        if (addedWasher) {
+            return res.status(201).json({
+                success: true,
+                message: "Washer added successfully",
+                data: addedWasher
+            });
+        }
+        return res.status(500).json({
+            success: false,
+            message: "Failed to add washer"
+        });
+    } catch (error) {
+        console.error("Error adding washer:", error);
+        if (error.name === 'JsonWebTokenError') {
+            return res.status(401).json({
+                success: false,
+                message: "Invalid token"
+            });
+        }
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const ViewAllWashers = asyncHandler(async (req, res) => {
+    try {
+        // Get pagination parameters from query string
+        const page = parseInt(req.query.page) || 1;
+        const limit = parseInt(req.query.limit) || 10;
+        const skip = (page - 1) * limit;
+        
+        // Get optional search parameters
+        const search = req.query.search || '';
+        const location = req.query.location || '';
+        const specialty = req.query.specialty || '';
+        const sortBy = req.query.sortBy || 'createdAt';
+        const sortOrder = req.query.sortOrder === 'asc' ? 1 : -1;
+
+        // Call the service function with pagination parameters
+        const result = await viewAllWashers({
+            page,
+            limit,
+            skip,
+            search,
+            location,
+            specialty,
+            sortBy,
+            sortOrder
+        });
+
+        if (!result.washers || result.washers.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "No washers found"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Washers retrieved successfully",
+            data: {
+                washers: result.washers,
+                pagination: {
+                    currentPage: page,
+                    totalPages: result.totalPages,
+                    totalWashers: result.totalWashers,
+                    hasNextPage: page < result.totalPages,
+                    hasPreviousPage: page > 1,
+                    limit: limit
+                }
+            }
+        });
+    } catch (error) {
+        console.error("Error fetching washers:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const viewSigleShop = asyncHandler(async (req, res) => {
+    try {
+        // const shopOwnerId = req.userId;
+        console.log("Request body:", req.body);
+        const shop = await getAShop(req.body.id);
+        console.log("Shop data:--------", shop);
+        if (!shop) {
+            return res.status(404).json({
+                success: false,
+                message: "Shop not found"
+            });
+        }
+        return res.status(200).json({
+            success: true,
+            message: "Shop retrieved successfully",
+            data: shop
+        });
+    } catch (error) {
+        console.error("Error fetching shop:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const viewMyService = asyncHandler(async (req, res) => {
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            message: "No token provided"
+        });
+    }
+
+    try {
+        const tokenData = await Decoder(token);
+        const myServices = await getMyService(tokenData.id);
+        
+        if (!myServices || myServices.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: "No services found for this shop"
+            });
+        }
+        
+        return res.status(200).json({
+            success: true,
+            message: "Services retrieved successfully",
+            data: myServices
+        });
+    } catch (error) {
+        console.error("Error fetching services:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const viewMyWashers = asyncHandler(async (req, res) => {
+    const token = req.headers['authorization']?.split(' ')[1];
+    console.log(token,"token")
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            message: "No token provided"
+        });
+    }
+
+    try {
+        const tokenData = await Decoder(token);
+        const myWashers = await getMyWashers(tokenData.id);
+        return res.status(200).json({
+            success: true,
+            message: "Washers retrieved successfully",
+            data: myWashers
+        });
+    } catch (error) {
+        console.error("Error fetching washers:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const viewAllBookingOfShops = asyncHandler(async (req, res) => {
+  try {
+    const token = req.headers['authorization']?.split(' ')[1];
+    const tokenData = await Decoder(token);
+
+    const page = parseInt(req.query.page) || 1;
+    const limit = parseInt(req.query.limit) || 10;
+
+    const { bookings, total } = await getAllBookingsOfShop(
+      tokenData.id,
+      page,
+      limit
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Bookings retrieved successfully",
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit)
+      },
+      data: bookings
+    });
+
+  } catch (error) {
+    console.error("Error fetching bookings:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error"
+    });
+  }
+});
+
+const updateOwnerBookingStatus = asyncHandler(async (req, res) => {
+  try {
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+      return res.status(401).json({ success: false, message: "No token provided" });
+    }
+    const tokenData = await Decoder(token);
+    const { bookingId } = req.params;
+    const { bookingStatus } = req.body;
+
+    const allowed = ['pending', 'confirmed', 'completed', 'cancelled'];
+    if (!allowed.includes(bookingStatus)) {
+      return res.status(400).json({ success: false, message: "Invalid booking status" });
+    }
+
+    const ownerShops = await ShopModel.find({ ShopOwnerId: tokenData.id }, { _id: 1 }).lean();
+    const shopIds = ownerShops.map((s) => s._id);
+
+    const updated = await BookingModel.findOneAndUpdate(
+      { _id: bookingId, shopId: { $in: shopIds } },
+      { bookingStatus },
+      { new: true }
+    );
+
+    if (!updated) {
+      return res.status(404).json({ success: false, message: "Booking not found for your shop" });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Booking status updated",
+      data: updated,
+    });
+  } catch (error) {
+    console.error("Error updating owner booking status:", error);
+    return res.status(500).json({ success: false, message: "Internal server error" });
+  }
+});
+
+const updateSlotCapacity = asyncHandler(async (req, res) => {
+  try {
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+      return res.status(401).json({ success: false, message: "No token provided" });
+    }
+    const tokenData = await Decoder(token);
+    const { Car, Bike } = req.body;
+    const heavyVehicle = req.body["Heavy Vehicle"] ?? req.body.HeavyVehicle ?? req.body.heavyVehicle;
+
+    const toCap = (val, fallback = 1) => {
+      const n = Number(val);
+      return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+    };
+
+    const slotCapacity = {
+      Car: toCap(Car, 1),
+      Bike: toCap(Bike, 1),
+      "Heavy Vehicle": toCap(heavyVehicle, 1),
+    };
+
+    const updatedShop = await ShopModel.findOneAndUpdate(
+      { ShopOwnerId: tokenData.id },
+      { $set: { slotCapacity } },
+      { new: true }
+    );
+
+    if (!updatedShop) {
+      return res.status(404).json({ success: false, message: "Shop not found" });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Slot capacity updated successfully",
+      data: updatedShop.slotCapacity,
+    });
+  } catch (error) {
+    console.error("Error updating slot capacity:", error);
+    return res.status(500).json({ success: false, message: "Internal server error" });
+  }
+});
+
+
+const myprofile = asyncHandler(async (req, res) => {
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            message: "No token provided"
+        });
+    }
+
+    try {
+        const tokenData = await Decoder(token);
+        const shopData = await getShopUser(tokenData.id);
+        
+        if (!shopData) {
+            return res.status(404).json({
+                success: false,
+                message: "Shop profile not found"
+            });
+        }
+        
+        return res.status(200).json({
+            success: true,
+            message: "Profile retrieved successfully",
+            data: shopData
+        });
+    } catch (error) {
+        console.error("Error fetching profile:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+const   viewMyshop = asyncHandler(async (req, res) => {
+    const token = req.headers['authorization']?.split(' ')[1];
+    if (!token) {
+        return res.status(401).json({
+            success: false,
+            message: "No token provided"
+        });
+    }
+
+    try {
+        const tokenData = await Decoder(token);
+        const myShop = await getMyshop(tokenData.id);
+            console.log("My shop data:--------", myShop);
+        if (!myShop) {
+            return res.status(404).json({
+                success: false,
+                message: "My shop not found"
+            });
+        }
+        
+        return res.status(200).json({
+            success: true,
+            message: "My shop retrieved successfully",
+            data: myShop
+        });
+    } catch (error) {
+        console.error("Error fetching my shop:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+})
+const viewSingleShopService = asyncHandler(async (req, res) => {
+    const shopId = req.params.id;
+    if (!shopId) {
+        return res.status(400).json({
+            success: false,
+            message: "Shop ID is required"
+        });
+    }
+
+    try {
+        const services = await getShopService(shopId);
+        // if (!services || services.length === 0) {
+        //     return res.status(404).json({
+        //         success: false,
+        //         message: "No services found for this shop"
+        //     });
+        // }
+        
+        return res.status(200).json({
+            success: true,
+            message: "Services retrieved successfully",
+            data: services
+        });
+    } catch (error) {
+        console.error("Error fetching services:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+})
+const viewSingleShopWashers = asyncHandler(async (req, res) => {
+    const shopId = req.params.id;
+    if (!shopId) {
+        return res.status(400).json({
+            success: false,
+            message: "Shop ID is required"
+        });
+    }
+
+    try {
+        const washers = await getShopWashers(shopId);
+        // if (!washers || washers.length === 0) {
+        //     return res.status(404).json({
+        //         success: false,
+        //         message: "No washers found for this shop"
+        //     });
+        // }
+        
+        return res.status(200).json({
+            success: true,
+            message: "Washers retrieved successfully",
+            data: washers
+        });
+    } catch (error) {
+        console.error("Error fetching washers:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+});
+
+const updateWasher = async (req,res) => {
+    try {
+        const washerId = req.params.id
+        let data = req.body
+        const washer = await editWasherProfile(washerId,data)
+        await updateShopActiveStatus
+        console.log("edited document:",washer)
+        if(!washer || washer.lenght === 0){
+             return res.status(404).json({
+                success: false,
+                message: "washer not found"
+            });
+        }
+
+          return res.status(200).json({
+            success: true,
+            message: "successfully updated washer",
+            data: washer
+        });
+    } catch (error) {
+        console.error(error)
+        return res.status(500).json({
+            success: false,
+            message:"internal server error"
+        })
+    }
+}
+
+const deleteWasher = async (req, res) => {
+  try {
+    const washerId = req.params.id
+    const shopId = req.params.shopId
+    const washer = await deleteWasherFunction(washerId)
+    const isActive =  await updateShopActiveStatus(shopId)
+    console.log("isActive",isActive)
+
+    if (!washer) {
+      // nothing was deleted because document not found
+      return res.status(404).json({
+        success: false,
+        message: 'Washer not found'
+      })
+    }
+
+    // deletion successful — return the deleted document or a success message
+    return res.status(200).json({
+      success: true,
+      message: 'Washer successfully deleted',
+      data: washer
+    })
+  } catch (error) {
+    console.error(error)
+    return res.status(500).json({
+      success: false,
+      message: 'Internal server error'
+    })
+  }
+}
+
+
+const makePremium =  async (req,res) => {
+    try {
+        const {shopId} = req.body
+        const premium = await makePremiumFunction(shopId)
+        if(!premium || premium.length === 0){
+            return res.status(404).json({
+                succuss:true,
+                message:"premium subscirption is failed"
+            })
+        }else{
+            return res.status(200).json({
+                success:true,
+                message:"successfully subscribed to premium",
+                premium
+            })
+        }
+    } catch (error) {
+            console.error(error)
+            return res.status(500).json({
+                success:false,
+                message:"internal server error"
+            })
+    }
+}
+
+const getAllPremiumShops = async (req,res) => {
+    try {
+        let premiumShops = await getAllPremiumShopsFunction()
+        if(!premiumShops){
+            return res.status(404).json({
+                success:false,
+                message:"get all premium shops is faied"
+            })
+        }else{
+            return res.status(200).json({
+                success:true,
+                message:"successfully get all premium shops",
+                premiumShops
+            })
+        }
+    } catch (error) {
+        console.error(error)
+         return res.status(500).json({
+                success:false,
+                message:"internal server error"
+            })
+    }
+}
+
+const saveBankDetails = async (req, res) => {
+  try {
+    // 1. Get token
+    const token = req.headers['authorization']?.split(' ')[1];
+
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        message: "Token required"
+      });
+    }
+
+    // 2. Decode token
+    const tokenData = await Decoder(token);
+    console.log("token data in controller =====", tokenData);
+
+    const shoperId = tokenData.id;
+    console.log("shoperId------------", shoperId);
+
+    // 3. Create data object (do NOT mutate req.body)
+    const data = {
+      ...req.body,
+      ShoperId: shoperId   // 🔴 match schema field name
+    };
+
+    // 4. Save bank details
+    const bankDetails = await saveBankDetailsFunction(data);
+
+    if (!bankDetails) {
+      return res.status(400).json({
+        success: false,
+        message: "Failed to save bank details"
+      });
+    }
+
+    // 5. Success response
+    return res.status(200).json({
+      success: true,
+      message: "Successfully saved bank details",
+      bankDetails
+    });
+
+  } catch (error) {
+    console.error("saveBankDetails error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error"
+    });
+  }
+};
+
+
+const viewbankDetails = async (req,res) => {
+    try {
+          const token = req.headers['authorization']?.split(' ')[1];
+        if(!token){
+            res.status(404).json({
+                success:false,
+                message:"token required"
+            })
+        }
+        const tokenData = await Decoder(token);
+        console.log(tokenData)
+        const shoperId = tokenData.id
+       const bankDetails = await viewbankDetailsFunction(shoperId) 
+       console.log("Bank details",bankDetails)
+       if(!bankDetails){
+          return res.status(404).json({
+                success:true,
+                message:"fetching bank details is failed",
+          })
+       }else{
+          return res.status(200).json({
+                success:true,
+                message:"successfully fetched bank details",
+                bankDetails
+          })
+       }
+    } catch (error) {
+        console.error(error)
+        return res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+    }
+}
+
+const deleteBankDetails = async (req,res) => {
+    try {
+        const shoperId = req.params.id
+        const bankDetails = await deleteBankdetailsFunction(shoperId)
+        if(!bankDetails || bankdetails.lenght === 0){
+            return res.status(200).json({
+                success:true,
+                message:"successfully deleted the bank details"
+            })
+        }else{
+            return res.status(404).json({
+                success:false,
+                message:"deletion failed"
+            })
+        }
+    }
+    catch (error) {
+       console.error(error) 
+       return res.status(500).json({
+            success:false,
+            message:"internal server error"
+       })
+    }
+}
+
+const upadateBankdetails = async (req,res) => {
+    try {
+        const shoperId = req.params.id
+        const data = req.body
+        const bankDetails = await updateBankDetailsFunction(shoperId,data)
+        if(bankDetails){
+            return res.status(200).json({
+                success:true,
+                message:"successfully updated bank details",
+                bankDetails
+            })
+        }else{
+            return res.status(404).json({
+                success:false,
+                message:"failed to update the bank details"
+            })
+        }  
+        } catch (error) {
+        console.error(erro)
+        return res.status(500).json({
+            success:failed,
+            message:"interal server error"
+        })
+    }
+}
+
+const editService = async (req,res) => {
+    try {
+      const serviceId = req.params.id 
+      console.log("serviceId",serviceId) 
+      const data = req.body
+      let service = await editServiceFunction(serviceId,data)
+      if(!service || service.length === 0 ){
+        res.status(404).json({
+            success:false,
+            message:"failed to updata service",
+        })
+      }else{
+        res.status(200).json({
+            success:true,
+            message:"successfully edited service",
+            service
+        })
+      }
+    } catch (error) {
+        res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+        console.error(error)
+    }
+}
+
+ const deleteService = async (req,res) => {
+   try {
+    const serviceId = req.params.id
+    let service = deleteServiceFunction(serviceId)
+    if(!service){
+        res.status(404).json({
+            success:false,
+            message:"failed deleted  service",
+            
+        })
+    }
+    res.status(200).json({
+        success:true,
+        message:"successfully deleted sevice",
+        service
+    })
+   } catch (error) {
+        console.log(error)
+   }
+ }
+
+const findNearByShops = async (req, res) => {
+    try {
+        const { lng, lat, page = 1, limit = 10 } = req.query;
+
+        // Validate coordinates
+        if (!lng || !lat) {
+            return res.status(400).json({
+                success: false,
+                message: "lng and lat are required"
+            });
+        }
+
+        console.log("COORDINATES:", lng, lat);
+
+        const pageNum = parseInt(page);
+        const limitNum = parseInt(limit);
+
+        if (isNaN(pageNum) || isNaN(limitNum) || pageNum < 1 || limitNum < 1) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid page or limit"
+            });
+        }
+
+        const shops = await findNearestShops(lng, lat, {
+            page: pageNum,
+            limit: limitNum
+        });
+
+        if (shops.length > 0) {
+            return res.status(200).json({
+                success: true,
+                message: "Successfully fetched nearby shops",
+                shops,
+                // Optional: add metadata
+                pagination: {
+                    page: pageNum,
+                    limit: limitNum,
+                    returned: shops.length
+                }
+            });
+        }
+
+        return res.status(404).json({
+            success: false,
+            message: "No nearby shops found"
+        });
+    } catch (error) {
+        console.error("Error in findNearByShops:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+};
+
+const deleteShop = async (req,res) => {
+    try {
+        const shopId = req.params.id
+        const shop = await deleteShopFuntion(shopId)
+        if(shop){
+          return  res.status(200).json({
+                success:true,
+                message:"successfully deleted the shop",
+
+            })
+        }
+          return  res.status(404).json({
+            success:false,
+            message:"failed to delete shop",
+
+        })
+    } catch (error) {
+        console.error(error)
+      return  res.status(500).json({
+            success:false,
+            message:"internal server erroo"
+        })
+    }
+}
+
+const addProfileImage = async (req,res) => {
+    try {
+        const shopId  = req.params.id
+        const media = req.file 
+        if(!shopId){
+            res.status(404).json({error:"shopId is required"})
+        }
+        if(!media){
+            res.status(404).json({error:"no image uploaded"})
+        }
+        const result = await SaveProfileToCloud(media,shopId)
+        res.status(200).json({
+            success:true,
+            result
+        })
+        
+    } catch (error) {
+        res.status(500).json({
+            error: "internal server error"
+        })
+        console.log(error)
+    }
+}
+
+const deleteMedia = async (req,res) => {
+    try {
+        const id = req.params.id
+        const result = await deleteMediaFile(id)
+        if(result){
+           return res.status(200).json({
+                success:true,
+                message:"successfully deleted the file"
+            })
+        }
+        return res.status(404).json({
+            success:false,
+            message:"failed to delete the file"
+        })
+    } catch (error) {
+        console.log("Error in deleting file",error)
+       return res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+    }
+}
+
+const updateMediaDetails = async (req, res) => {
+  try {
+    const { mediaId } = req.params;
+    const { title, description } = req.body;
+
+    if (!title || !description) {
+      return res.status(400).json({
+        success: false,
+        message: "Both title and description are required",
+      });
+    }
+
+    const result = await updateMediaDetailsFunction(mediaId, title, description);
+
+    if (!result || result.matchedCount === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Media not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Media updated successfully",
+      result,
+    });
+  } catch (error) {
+    console.error("Error updating media:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error",
+      error: error.message,
+    });
+  }
+};
+
+
+async function geocodeTextToCoords(text) {
+  const res = await fetch(
+    `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(text)}&format=json&limit=1`
+  );
+
+  const data = await res.json();
+  if (!data.length) return null;
+
+  return {
+    lat: parseFloat(data[0].lat),
+    lng: parseFloat(data[0].lon),
+    place: data[0].display_name
+  };
+}
+
+const search = async (req, res) => {
+    try {
+        const q = (req.query.q || "").trim();
+        if (!q) {
+            return res.status(400).json({ message: "Search text required" });
+        }
+
+        // 1. Try finding by name first
+        let shops = await ShopModel.find({
+            ShopName: { $regex: q, $options: "i" }
+        });
+
+        // 2. If no shops found by name, try Geocoding
+        if (shops.length === 0) {
+            console.log("entered in location search")
+            const coords = await geocodeTextToCoords(q);
+            console.log("COORDS",coords)
+            
+            if (coords) {
+                const { lat, lng } = coords;
+                // Overwrite the 'shops' variable with the nearby results
+                shops = await ShopModel.find({
+                    ExactLocationCoord: {
+                        $near: {
+                            $geometry: {
+                                type: "Point",
+                                coordinates: [lng, lat]
+                            },
+                            $maxDistance: 10000 
+                        }
+                    }
+                });
+            }
+        }
+
+        // 3. Final Response (Unified variable name)
+        if (shops.length > 0) {
+            return res.status(200).json({
+                success: true,
+                message: "successfully fetch shops",
+                shops // This will now contain either Name matches OR Nearby matches
+            });
+        } else {
+            return res.status(404).json({
+                success: false, // Changed to false for better logic
+                message: "failed to fetch shops",
+                shops: [] // Return empty array to prevent frontend map errors
+            });
+        }
+
+    } catch (error) {
+        console.error(error);
+        res.status(500).json({
+            success: false,
+            message: "internal server error"
+        });
+    }
+}
+
+const fetchAllUniqueService = async (req,res) => {
+  try {
+    const service = await getUniqueService()
+    if(service){
+        res.status(200).json({
+            success:true,
+            message:"successfull fetch service",
+            service
+        })
+    }else{
+        res.status(404).json({
+            success:true,
+            message:"failed to fetch service"
+        })
+    }
+  } catch (error) {
+    console.log(error)
+  }
+}
+
+const filterShopsByService = async (req, res) => {
+  try {
+    console.log(req.body)
+    const { shopIds, serviceName } = req.body;
+
+    if (!shopIds?.length || !serviceName) {
+      return res.status(400).json({
+        success: false,
+        message: "shopIds and serviceName are required"
+      });
+    }
+
+    const shops = await filterShopsByServiceFunction(shopIds, serviceName);
+
+    return res.status(200).json({
+      success: true,
+      count: shops.length,
+      shops
+    });
+
+  } catch (error) {
+    console.error("filterShopsByService error:", error);
+    res.status(500).json({
+      success: false,
+      message: "Server error"
+    });
+  }
+};
+
+const viewAllService = async (req,res) => {
+  try {
+     const service = await ServiceModel.find({})
+     res.json(service)
+  } catch (error) {
+    console.log(error)
+  }
+}
+
+const editShop = async (req,res) => {
+    try {
+        const shopId = req.params.id
+        const data = req.body
+        const shop = await modifyShop(shopId,data)
+        if(shop){
+            res.status(200).json({
+                success:true,
+                message:"successfully updated the shop",
+                shop
+            })
+        }else{
+            res.status(404).json({
+                success:false,
+                message:"failed to updated shop"
+            })
+        }
+    } catch (error) {
+        console.log(error)
+        res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+    }
+}
+
+const getShop = async (req,res) => {
+    try {
+        const shopId = req.params.id
+
+        const shop = await fetchShop(shopId)
+
+        if(shop){
+            res.status(200).json({
+                success:true,
+                message:"successfully fetch the shop",
+                shop
+            })
+        }else{
+            res.status(404).json({
+                success:false,
+                message:"failed to fetch shop"
+            })
+        }
+    } catch (error) {
+        console.log(error)
+        res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+    }
+}
+
+const fetchBookingsByShop = async (req, res) => {
+  try {
+    const page = Number(req.query.page) || 1;
+    const limit = Number(req.query.limit) || 10;
+    const skip = (page - 1) * limit;
+
+    const { shopId } = req.params;
+
+    if (!shopId) {
+      return res.status(400).json({
+        success: false,
+        message: "shopId parameter is required in the URL",
+      });
+    }
+
+    console.log(`[fetchBookingsByShop] shopId received: ${shopId} (type: ${typeof shopId})`);
+
+    const {
+      date,
+      startDate,
+      endDate,
+      period,
+      bookingStatus,
+      paymentStatus,
+    } = req.query;
+
+    // ────────────────────────────────────────────────
+    // Decide which field name to use for the shop reference
+    // Try these common names in order — change priority according to YOUR schema
+    // ────────────────────────────────────────────────
+    const possibleShopFields = ['shopId', 'shop', 'store', 'storeId', 'vendor', 'vendorId'];
+
+    let shopFieldName = null;
+    let shopValue = shopId;
+
+    // If it's likely an ObjectId → convert it
+    if (mongoose.Types.ObjectId.isValid(shopId)) {
+      shopValue = new mongoose.Types.ObjectId(shopId);
+      console.log(`[fetchBookingsByShop] shopId is valid ObjectId → converting`);
+    }
+
+    // You can hard-code the correct field name here once you know it
+    // For now — we try to be flexible during debugging
+    shopFieldName = 'shopId';           // ←←← MOST COMMON — change this to match your schema
+    // shopFieldName = 'shop';          // use this if it's a reference field
+    // shopFieldName = 'storeId';
+
+    let filter = {
+      [shopFieldName]: shopValue,
+    };
+
+    // Status filters
+    if (bookingStatus) filter.bookingStatus = bookingStatus;
+    if (paymentStatus) filter.paymentStatus = paymentStatus;
+
+    // ────────────────────────────────────────────────
+    //        Date / Period filtering
+    // ────────────────────────────────────────────────
+    if (date || (startDate && endDate) || period) {
+      let startOfRange, endOfRange;
+
+      const now = new Date();
+
+      if (date) {
+        startOfRange = new Date(date);
+        startOfRange.setHours(0, 0, 0, 0);
+
+        endOfRange = new Date(date);
+        endOfRange.setHours(23, 59, 59, 999);
+      } 
+      else if (startDate && endDate) {
+        startOfRange = new Date(startDate);
+        startOfRange.setHours(0, 0, 0, 0);
+
+        endOfRange = new Date(endDate);
+        endOfRange.setHours(23, 59, 59, 999);
+      } 
+      else if (period) {
+        if (period === 'today') {
+          startOfRange = new Date(now);
+          startOfRange.setHours(0, 0, 0, 0);
+          endOfRange = new Date(now);
+          endOfRange.setHours(23, 59, 59, 999);
+        } 
+        else if (period === 'lastWeek') {
+          startOfRange = new Date(now);
+          startOfRange.setDate(now.getDate() - 7);
+          startOfRange.setHours(0, 0, 0, 0);
+          endOfRange = new Date(now);
+          endOfRange.setHours(23, 59, 59, 999);
+        } 
+        else if (period === 'lastMonth') {
+          startOfRange = new Date(now);
+          startOfRange.setMonth(now.getMonth() - 1);
+          startOfRange.setHours(0, 0, 0, 0);
+          endOfRange = new Date(now);
+          endOfRange.setHours(23, 59, 59, 999);
+        }
+      }
+
+      if (startOfRange && endOfRange) {
+        filter.bookingDate = { $gte: startOfRange, $lte: endOfRange };
+      }
+    }
+
+    // ────────────────────────────────────────────────
+    //               DEBUGGING LOGS
+    // ────────────────────────────────────────────────
+    console.log('[fetchBookingsByShop] Final filter:');
+    console.log(JSON.stringify(filter, null, 2));
+
+    // Quick existence check — very useful during debugging
+    const quickCheck = await BookingModel.findOne({ [shopFieldName]: shopValue });
+    console.log(`[fetchBookingsByShop] Found at least one booking for this shop? → ${!!quickCheck}`);
+
+    if (quickCheck) {
+      console.log('[fetchBookingsByShop] Sample booking _id:', quickCheck._id);
+      console.log('[fetchBookingsByShop] Sample booking date:', quickCheck.bookingDate);
+    }
+
+    // ────────────────────────────────────────────────
+    //               MAIN QUERIES
+    // ────────────────────────────────────────────────
+    const total = await BookingModel.countDocuments(filter);
+
+    const bookings = await BookingModel.find(filter)
+      .skip(skip)
+      .limit(limit)
+      .sort({ bookingDate: -1 })
+      // .populate('customer', 'name phone')     // uncomment if needed
+      // .populate('service', 'name price')
+      .lean();   // faster if you don't need mongoose documents
+
+    console.log(`[fetchBookingsByShop] Found ${bookings.length} bookings on this page`);
+
+    return res.status(200).json({
+      success: true,
+      message: "Bookings fetched successfully",
+      shopId,
+      shopFieldUsed: shopFieldName,
+      total,
+      page,
+      totalPages: Math.ceil(total / limit),
+      countThisPage: bookings.length,
+      bookings,
+    });
+
+  } catch (error) {
+    console.error('[fetchBookingsByShop] Error:', error);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while fetching bookings",
+      error: error.message,
+    });
+  }
+};
+
+const fetchServicebyShop = async (req,res) => {
+    try {
+        const shopId = req.params.shopId
+        console.log("shopId in controller",shopId)
+        const service = await fetchServiceByShopId(shopId)
+        if(service){
+            res.status(200).json({
+                success:true,
+                message:"successfull fetched service",
+                data: service
+            })
+        }else{
+            res.status(404).json({
+                success:false,
+                message:"failed to fetch service"
+            })
+        }
+    } catch (error) {
+        console.error("error in fetching serive",error)
+        res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+    }
+}
+
+const fetchWashersbyShop = async (req,res) => {
+    try {
+        const shopId = req.params.shopId
+        const service = await fetchWashersByShopId(shopId)
+        if(service){
+            res.status(200).json({
+                success:true,
+                message:"successfull fetched washers",
+                service
+            })
+        }else{
+            res.status(404).json({
+                success:false,
+                message:"failed to fetch washers"
+            })
+        }
+    } catch (error) {
+        console.error("error in fetching serive",error)
+        res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+    }
+}
+
+const viewService = async (req,res) => {
+    try {
+       const services = await ServiceModel.find({}).sort({ createdAt: -1 }).lean();
+       const shopIds = [...new Set(services.map((s) => s.shopId).filter((id) => mongoose.Types.ObjectId.isValid(id)))];
+       const shops = shopIds.length
+         ? await ShopModel.find({ _id: { $in: shopIds } }).select("ShopName City ExactLocation").lean()
+         : [];
+       const shopMap = new Map(shops.map((sh) => [String(sh._id), sh]));
+       const enriched = services.map((s) => ({
+         ...s,
+         shop: shopMap.get(String(s.shopId)) || null,
+       }));
+       res.status(200).json({
+        success:true,
+        message:"successfully fetched all service",
+        service: enriched
+       })
+    } catch (error) {
+        console.log(error)
+        res.status(500).json({
+          success: false,
+          message: "Failed to fetch services"
+        })
+    }
+}
+
+const delService = async (req,res) => {
+    try {
+        const serviceId = req.params.serviceId
+        const service = await ServiceModel.findByIdAndDelete(serviceId)
+       res.status(200).json({
+        success:true,
+        message:"successfully delete  service",
+        service
+       })
+    } catch (error) {
+        console.log(error)
+    }
+}
+
+const createAsWasher = async (req,res) => {
+        try {
+        const shopId = req.params.shopId
+        const token = req.headers['authorization']?.split(' ')[1];
+        if (!token) {
+            return res.status(401).json({
+                success: false,
+                message: "No token provided"
+            });
+        }
+        const tokenData = await Decoder(token);
+        console.log("TOKEN DATA:",tokenData)
+        const shopOwnerId = tokenData.id
+        const shopOwner = await LocationAndNameOfOwner(shopOwnerId, shopId);
+        console.log(shopOwner, "SHOP OWNER");
+        const transformToWasherPayload = (shopOwner,shopOwnerId) => {
+        return {
+            WasherName: `${shopOwner.ShopOwnerId.firstName}${shopOwner.ShopOwnerId.lastName}`,
+            From: shopOwner.ExactLocation,
+            shopId:shopOwner._id,
+            shoperId: shopOwnerId
+        };
+        };
+        const washerPayload = transformToWasherPayload(shopOwner,shopOwnerId    );
+
+
+        const shopOwnerToWasher = await addWashers(washerPayload)
+        const isActive = await updateShopActiveStatus(shopId)
+        if(shopOwnerToWasher){
+            res.status(200).json({
+                success:true,
+                message:"successfully convert owner to washer",
+                shopOwnerToWasher,
+                isActive:isActive
+            })
+        }else{
+            res.status(404).json({
+                success:false,
+                message:"failed to convert owner as washer"
+            })
+        }
+    } catch (error) {
+        res.status(500).json({
+            success:false,
+            message:"internal server error"
+        })
+        console.error(error)
+    }
+}
+
+
+
+module.exports = {
+    createAsWasher,
+    delService,
+    viewService,
+    fetchServicebyShop,
+    fetchWashersbyShop,
+    fetchBookingsByShop,
+    getShop,
+    editShop,
+    viewAllService,
+    filterShopsByService,
+    fetchAllUniqueService,
+    search,
+    updateMediaDetails,
+    deleteMedia,
+    addProfileImage,
+    deleteShop,
+    findNearByShops,
+    deleteService,
+    editService,
+    upadateBankdetails,
+    deleteBankDetails,
+    viewbankDetails,
+    saveBankDetails,
+    getAllPremiumShops,
+    makePremium,
+    deleteWasher,
+    myprofile,
+    AddShop,
+    ViewAllShop,
+    addService,
+    ViewAllServices,
+    addWasher,
+    ViewAllWashers,
+    viewSigleShop,
+    viewMyService,
+    viewMyWashers,
+    viewAllBookingOfShops,
+    updateOwnerBookingStatus,
+    updateSlotCapacity,
+    viewMyshop,
+    viewSingleShopService,
+    viewSingleShopWashers,
+    updateWasher
+};
