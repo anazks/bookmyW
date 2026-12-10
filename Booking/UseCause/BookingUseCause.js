@@ -164,13 +164,18 @@ module.exports.bookNow = async (data, decodedValue) => {
 
     lockKey = `lock:shop:${data.shopId}:${dateStr}:${startTimeStr}`;
 
-    // Try to acquire lock (only one request wins; skip if Redis is unavailable locally)
+    // Try to acquire lock (only one request wins; skip if Redis is unavailable)
     let lockAcquired = true;
     if (redisClient && redisClient.isReady) {
-      lockAcquired = await redisClient.set(lockKey, 'locked', {
-        NX: true,    // set only if NOT exists
-        EX: 20       // 20 seconds – enough for payment flow start + safety
-      });
+      try {
+        lockAcquired = await redisClient.set(lockKey, 'locked', {
+          NX: true,    // set only if NOT exists
+          EX: 20       // 20 seconds – enough for payment flow start + safety
+        });
+      } catch (redisErr) {
+        console.warn("Redis lock skipped:", redisErr.message);
+        lockAcquired = true;
+      }
     }
 
     if (!lockAcquired) {
